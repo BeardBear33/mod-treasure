@@ -172,6 +172,19 @@ namespace TreasureConf
     std::string notify_msg_epic_en  = "|cffFFD700You sense an epic treasure chest nearby!|r";
 
     static std::vector<std::pair<uint32, uint32>> disableAccRanges;
+	
+	bool  notify_sound_enable = true;
+
+    uint32 notify_sound_basic = 0;
+    uint32 notify_sound_rare  = 0;
+    uint32 notify_sound_epic  = 0;
+
+    uint32 notify_sound_cooldown_ms = 15000; // 15s, aby to nešlo spamnout "tam/zpět"
+	bool  notify_sound_loop_enable = false;      // default OFF
+	// MAX interval (na okraji radiusu) – zachováme původní klíč IntervalMs jako MAX
+	uint32 notify_sound_loop_interval_ms = 5000;	
+	// MIN interval (u bedny)
+	uint32 notify_sound_loop_min_interval_ms = 1000;
 
     static inline void trim(std::string& s)
     {
@@ -284,6 +297,19 @@ namespace TreasureConf
 		
         std::string dis = sConfigMgr->GetOption<std::string>("Treasure.Notify.RndBots.Disable", "");
         ParseDisableRanges(dis);
+		
+		notify_sound_enable      = sConfigMgr->GetOption<bool>  ("Treasure.Notify.Sound.Enable", true);
+        notify_sound_basic       = sConfigMgr->GetOption<uint32>("Treasure.Notify.Sound.Basic", 0);
+        notify_sound_rare        = sConfigMgr->GetOption<uint32>("Treasure.Notify.Sound.Rare", 0);
+        notify_sound_epic        = sConfigMgr->GetOption<uint32>("Treasure.Notify.Sound.Epic", 0);
+        notify_sound_cooldown_ms = sConfigMgr->GetOption<uint32>("Treasure.Notify.Sound.CooldownMs", 15000);
+		notify_sound_loop_enable      = sConfigMgr->GetOption<bool>("Treasure.Notify.Sound.Loop.Enable", false);
+		
+		// IntervalMs = MAX interval (okraj radiusu) – zpětná kompatibilita
+		notify_sound_loop_interval_ms = sConfigMgr->GetOption<uint32>("Treasure.Notify.Sound.Loop.IntervalMs", 5000);
+		
+		// Nový MIN interval (u bedny)
+		notify_sound_loop_min_interval_ms = sConfigMgr->GetOption<uint32>("Treasure.Notify.Sound.Loop.MinIntervalMs", 1000);
     }
 }
 
@@ -480,11 +506,15 @@ namespace {
 		uint32 lastMap  = 0;
 		float  lastX = 0.f, lastY = 0.f, lastZ = 0.f;
 		bool   inited = false;
+		uint32 lastSoundBasicMs = 0;
+        uint32 lastSoundRareMs  = 0;
+        uint32 lastSoundEpicMs  = 0;
+		uint32 nextLoopAtMs = 0; // kdy nejdřív smíme udělat další loop ping
 	};
 
     std::unordered_map<uint32, TrackState> g_tracks;
 
-    inline bool NearEntrySpawned(Player* p, uint32 entry, float radius)
+	inline bool NearEntrySpawned(Player* p, uint32 entry, float radius, float* outDist)
 	{
 		if (radius <= 0.f) return false;
 	
@@ -501,25 +531,55 @@ namespace {
 		if (go->GetGoState() != GO_STATE_READY)
 			return false;
 	
+		if (outDist)
+			*outDist = p->GetDistance(go);
+	
 		return true;
 	}
-
-	inline bool NearAnyBasic(Player* p)
+	
+	inline bool NearAnyBasic(Player* p, float* outDist = nullptr)
 	{
-		return NearEntrySpawned(p, TREASURE_ENTRY_BASIC_CS, TreasureConf::notify_radius_basic) ||
-			   NearEntrySpawned(p, TREASURE_ENTRY_BASIC_EN, TreasureConf::notify_radius_basic);
+		float best = 0.f, d = 0.f;
+		bool found = false;
+	
+		if (NearEntrySpawned(p, TREASURE_ENTRY_BASIC_CS, TreasureConf::notify_radius_basic, &d))
+		{ best = d; found = true; }
+	
+		if (NearEntrySpawned(p, TREASURE_ENTRY_BASIC_EN, TreasureConf::notify_radius_basic, &d))
+		{ best = (!found || d < best) ? d : best; found = true; }
+	
+		if (found && outDist) *outDist = best;
+		return found;
 	}
 	
-	inline bool NearAnyRare(Player* p)
+	inline bool NearAnyRare(Player* p, float* outDist = nullptr)
 	{
-		return NearEntrySpawned(p, TREASURE_ENTRY_RARE_CS, TreasureConf::notify_radius_rare) ||
-			   NearEntrySpawned(p, TREASURE_ENTRY_RARE_EN, TreasureConf::notify_radius_rare);
+		float best = 0.f, d = 0.f;
+		bool found = false;
+	
+		if (NearEntrySpawned(p, TREASURE_ENTRY_RARE_CS, TreasureConf::notify_radius_rare, &d))
+		{ best = d; found = true; }
+	
+		if (NearEntrySpawned(p, TREASURE_ENTRY_RARE_EN, TreasureConf::notify_radius_rare, &d))
+		{ best = (!found || d < best) ? d : best; found = true; }
+	
+		if (found && outDist) *outDist = best;
+		return found;
 	}
 	
-	inline bool NearAnyEpic(Player* p)
+	inline bool NearAnyEpic(Player* p, float* outDist = nullptr)
 	{
-		return NearEntrySpawned(p, TREASURE_ENTRY_EPIC_CS, TreasureConf::notify_radius_epic) ||
-			   NearEntrySpawned(p, TREASURE_ENTRY_EPIC_EN, TreasureConf::notify_radius_epic);
+		float best = 0.f, d = 0.f;
+		bool found = false;
+	
+		if (NearEntrySpawned(p, TREASURE_ENTRY_EPIC_CS, TreasureConf::notify_radius_epic, &d))
+		{ best = d; found = true; }
+	
+		if (NearEntrySpawned(p, TREASURE_ENTRY_EPIC_EN, TreasureConf::notify_radius_epic, &d))
+		{ best = (!found || d < best) ? d : best; found = true; }
+	
+		if (found && outDist) *outDist = best;
+		return found;
 	}
 	
 	inline char const* MsgBasic()
@@ -537,6 +597,65 @@ namespace {
 		return TreasureConf::langCs ? TreasureConf::notify_msg_epic_cs.c_str()
 									: TreasureConf::notify_msg_epic_en.c_str();
 	}
+	
+	inline uint32 SoundBasic() { return TreasureConf::notify_sound_basic; }
+    inline uint32 SoundRare()  { return TreasureConf::notify_sound_rare; }
+    inline uint32 SoundEpic()  { return TreasureConf::notify_sound_epic; }
+
+    inline void PlayNotifySound(Player* player, uint32 soundId)
+    {
+        if (!player || !TreasureConf::notify_sound_enable || soundId == 0)
+            return;
+
+        // Nejčastější varianta v AC/TC:
+        player->PlayDirectSound(soundId, player);
+
+        // KDYBY tohle nekompilovalo, použij jednu z alternativ níž (viz bod 6).
+    }
+
+    inline bool CanPlay(uint32 nowMs, uint32& lastMs, uint32 cdMs)
+    {
+        if (cdMs == 0)
+            return true;
+
+        if (lastMs == 0 || (nowMs - lastMs) >= cdMs)
+        {
+            lastMs = nowMs;
+            return true;
+        }
+        return false;
+    }
+	
+	inline uint32 ComputeLoopIntervalMs(float dist, float radius, uint32 minMs, uint32 maxMs)
+	{
+		if (maxMs < minMs) std::swap(maxMs, minMs);
+		if (radius <= 0.f) return maxMs;
+	
+		// t = 0 u bedny, 1 na okraji radiusu
+		float t = dist / radius;
+		if (t < 0.f) t = 0.f;
+		if (t > 1.f) t = 1.f;
+	
+		// kvadratická křivka -> pomalejší u okraje, rychlejší až když jsi blízko
+		t = t * t;
+	
+		float ms = float(minMs) + (float(maxMs - minMs) * t);
+		return uint32(ms);
+	}
+
+    inline void SendChatScreenAndSound(Player* player, WorldSession* sess, char const* msg, uint32 soundId, uint32& lastMs)
+    {
+        if (!sess || !msg || !*msg)
+            return;
+
+        ChatHandler(sess).SendSysMessage(msg);
+        sess->SendAreaTriggerMessage(msg);
+
+        uint32 nowMs = GameTime::GetGameTimeMS().count();
+        if (CanPlay(nowMs, lastMs, TreasureConf::notify_sound_cooldown_ms))
+            PlayNotifySound(player, soundId);
+    }
+
 }
 
 class TreasureProximityPlayerScript : public PlayerScript
@@ -573,30 +692,102 @@ public:
 			return;
 		}
 
-        bool mapChanged = (mapId != st.lastMap);
-        float dx = x - st.lastX, dy = y - st.lastY, dz = z - st.lastZ;
-        float dist2 = dx*dx + dy*dy + dz*dz;
-
-        if (!mapChanged && dist2 < 0.25f)
-            return;
-
-        st.lastMap = mapId;
-        st.lastX = x; st.lastY = y; st.lastZ = z;
-
-		bool nowBasic = NearAnyBasic(player);
-		bool nowRare  = NearAnyRare(player);
-		bool nowEpic  = NearAnyEpic(player);
+		bool mapChanged = (mapId != st.lastMap);
+		float dx = x - st.lastX, dy = y - st.lastY, dz = z - st.lastZ;
+		float dist2 = dx*dx + dy*dy + dz*dz;
 		
+		uint32 nowMs = GameTime::GetGameTimeMS().count();
+		
+		bool loopEnabled =
+			TreasureConf::notify_sound_enable &&
+			TreasureConf::notify_sound_loop_enable &&
+			(TreasureConf::notify_sound_loop_interval_ms > 0) &&
+			(TreasureConf::notify_sound_loop_min_interval_ms > 0);
+		
+		bool movedEnough = mapChanged || (dist2 >= 0.25f);
+		
+		// loopDue: je čas udělat další ping i když stojíme
+		bool loopDue = loopEnabled && (st.nextLoopAtMs != 0) && (nowMs >= st.nextLoopAtMs);
+		
+		// když se nehýbe a loop není “due”, nemusíme nic dělat
+		if (!movedEnough && !loopDue)
+			return;
+		
+		// update poslední pozice jen když se fakt hnul / změnil mapu
+		if (movedEnough)
+		{
+			st.lastMap = mapId;
+			st.lastX = x; st.lastY = y; st.lastZ = z;
+		}
+		
+		// zjistíme proximity + vzdálenosti
+		float distBasic = 0.f, distRare = 0.f, distEpic = 0.f;
+		bool nowBasic = NearAnyBasic(player, &distBasic);
+		bool nowRare  = NearAnyRare(player,  &distRare);
+		bool nowEpic  = NearAnyEpic(player,  &distEpic);
+		
+		// edge zprávy (vstup do radiusu)
 		if (WorldSession* sess = player->GetSession())
 		{
 			if (!st.wasEpic && nowEpic)
-				ChatHandler(sess).SendSysMessage(MsgEpic());
+				SendChatScreenAndSound(player, sess, MsgEpic(), SoundEpic(), st.lastSoundEpicMs);
+		
 			if (!st.wasRare && nowRare)
-				ChatHandler(sess).SendSysMessage(MsgRare());
+				SendChatScreenAndSound(player, sess, MsgRare(), SoundRare(), st.lastSoundRareMs);
+		
 			if (!st.wasBasic && nowBasic)
-				ChatHandler(sess).SendSysMessage(MsgBasic());
+				SendChatScreenAndSound(player, sess, MsgBasic(), SoundBasic(), st.lastSoundBasicMs);
 		}
 		
+		// LOOP logika s dynamickým intervalem
+		if (loopEnabled)
+		{
+			// když nejsme u žádné bedny -> loop stop
+			if (!nowEpic && !nowRare && !nowBasic)
+			{
+				st.nextLoopAtMs = 0;
+			}
+			else
+			{
+				// priorita epic -> rare -> basic
+				uint32 soundId = 0;
+				float  dist    = 0.f;
+				float  radius  = 0.f;
+		
+				if (nowEpic)      { soundId = SoundEpic(); dist = distEpic; radius = TreasureConf::notify_radius_epic; }
+				else if (nowRare) { soundId = SoundRare(); dist = distRare; radius = TreasureConf::notify_radius_rare; }
+				else              { soundId = SoundBasic(); dist = distBasic; radius = TreasureConf::notify_radius_basic; }
+		
+				uint32 intervalMs = ComputeLoopIntervalMs(
+					dist, radius,
+					TreasureConf::notify_sound_loop_min_interval_ms,
+					TreasureConf::notify_sound_loop_interval_ms
+				);
+		
+				// pokud loop ještě neběží -> start (pípni hned a pak naplánuj)
+				if (st.nextLoopAtMs == 0)
+				{
+					PlayNotifySound(player, soundId);
+					st.nextLoopAtMs = nowMs + intervalMs;
+				}
+				else
+				{
+					// když se přiblížíme a interval se zkrátí, posuň další ping dopředu
+					uint32 remaining = (st.nextLoopAtMs > nowMs) ? (st.nextLoopAtMs - nowMs) : 0;
+					if (intervalMs < remaining)
+						st.nextLoopAtMs = nowMs + intervalMs;
+				
+					// když timer doběhl, pípni a naplánuj další
+					if (nowMs >= st.nextLoopAtMs)
+					{
+						PlayNotifySound(player, soundId);
+						st.nextLoopAtMs = nowMs + intervalMs;
+					}
+				}
+			}
+		}
+		
+		// uložit stav
 		st.wasBasic = nowBasic;
 		st.wasRare  = nowRare;
 		st.wasEpic  = nowEpic;
@@ -1047,5 +1238,5 @@ void Addmod_treasureScripts()
 	new TreasureWorldScript();
     new TreasureChestPersistGO();
     new TreasureCommands();
-    new TreasureProximityPlayerScript(); // +++ registrace proximity skriptu +++
+    new TreasureProximityPlayerScript();
 }

@@ -92,3 +92,12 @@ Treasure.CHEST.Data15 = 1
 
 # - Loot is shared per quality via gameobject_loot_template.Entry
 # - Command .treasure additem adds an item to loot of the given quality
+
+Treasure.Notify.Sound.Enable = 1
+Treasure.Notify.Sound.Basic = 0
+Treasure.Notify.Sound.Rare = 0
+Treasure.Notify.Sound.Epic = 0
+Treasure.Notify.Sound.CooldownMs = 15000
+Treasure.Notify.Sound.Loop.Enable = 1
+Treasure.Notify.Sound.Loop.IntervalMs = 10000
+Treasure.Notify.Sound.Loop.MinIntervalMs = 1000
